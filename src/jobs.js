@@ -138,8 +138,10 @@ async function pump() {
       const job = await db.claimJob();
       if (!job) break;
       active += 1;
+      // processJob always decrements `active` in its own finally block. Only
+      // log here: decrementing again would double-count a failure thrown from
+      // inside processJob's catch handler and let the runner exceed its cap.
       processJob(job).catch(err => {
-        active -= 1;
         console.error('unexpected job runner error:', err);
       });
     }
