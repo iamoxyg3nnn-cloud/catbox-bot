@@ -1,7 +1,16 @@
 # Progress Tracker (handoff document)
 
-Last updated: 2026-11-19 — **hub-and-spoke fleet live**
+Last updated: 2026-11-19 — **hub-and-spoke fleet live**; bug-fix pass applied (see "Bug-fix pass" below)
 Next agent: read `01-ARCHITECTURE.md` and `02-PHASES.md` first, then continue from "Remaining".
+
+## Bug-fix pass (full codebase review)
+
+- `test/api.test.js`: the `/ops` assertion still expected the old "Catbox operations" branding; updated to "MewPocket operations". Suite is green again (**90/90**).
+- `src/jobs.js`: `pump()` decremented `active` in its `.catch` while `processJob` also decrements in its own `finally` — an error thrown from inside `processJob`'s catch handler (e.g. a transient `failJob` failure) double-decremented the counter and let the runner exceed `UPLOAD_JOB_CONCURRENCY`. The catch now only logs.
+- `src/adminApi.js`: `lastAdminGuard` filtered admins out of the first 200 users by recency, so in a database with more than 200 accounts the only administrator could sit outside the window and be deleted. It now queries `where: { role: 'admin' }` server-side (works on both the SQLite and Supabase adapters).
+- `src/adminApi.js`: account deletion is now a shared `deleteUserCompletely()` used by both `/api/admin/users/delete` **and** the generic `DELETE /api/admin/tables/users` path, which previously did a bare row delete and orphaned sessions, files and their Discord messages. File lookup also pages through the owner's library instead of truncating at 200 rows.
+- `src/auth.js` + `server.js`: the `catsess`/`userhash` cookies now get `; Secure` when the request arrived over HTTPS (direct `req.secure` or `X-Forwarded-Proto: https`), closing the OWASP gap where production session cookies could also travel over plain HTTP. Local HTTP development is unchanged.
+- Reviewed but intentionally left unchanged: `urlupload` fetches operator-supplied URLs (SSRF is inherent to the Catbox-compatible feature and the test suite uploads from a loopback fixture); the Go `node-worker` remains an uncompiled scaffold (no Go toolchain in this workspace); the Cloudflare Worker remains undeployed.
 
 ## Overall status
 
