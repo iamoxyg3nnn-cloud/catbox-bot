@@ -1,0 +1,57 @@
+# Deploy the MewPocket frontend (public/) to Cloudflare Pages.
+#
+# This is the GitHub-side half of the Pages <-> GitHub connection. The Pages
+# project `mew-pocket` is a Direct Upload project, so the native Git
+# integration cannot be attached to it (Cloudflare API rejects `source` on
+# direct-upload projects). Until the Cloudflare GitHub App is installed and a
+# Git-connected project exists, this workflow keeps deploys automatic:
+#
+#   - every push to master that touches public/**  -> production deploy
+#   - manual dispatch anytime                       -> production deploy
+#
+# Required secret (one-time, dashboard -> GitHub side):
+#   CLOUDFLARE_API_TOKEN  - API token with "Cloudflare Pages: Edit"
+#   (My Profile -> API Tokens -> Create Token -> Custom token;
+#    account resource: this account, zone resources: none needed)
+# If the secret is missing the job skips with a notice instead of failing.
+#
+# NOTE: do NOT reuse CLOUDFLARE_BACKUP_TOKEN here — that token is scoped to
+# Workers KV only, and the OAuth refresh-token rotation trick would collide
+# with the Supabase backup chain's single-use refresh token.
+
+name: Deploy frontend to Cloudflare Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths:
+      - 'public/**'
+      - '.github/workflows/deploy-pages.yml'
+
+concurrency:
+  group: deploy-pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for Cloudflare API token
+        id: guard
+        env:
+          HAS_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+        run: |
+          if [ "$HAS_TOKEN" != "true" ]; then
+            echo "::notice::CLOUDFLARE_API_TOKEN secret is not set — skipping Pages deploy. Add the secret (Cloudflare Pages: Edit token) to enable automatic frontend deploys."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout
+        if: steps.guard.outputs.skip != 'true'
+        uses: actions/checkout@v4
+      - name: Deploy to Cloudflare Pages
+        if: steps.guard.outputs.skip != 'true'
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          command: pages deploy public --project-name=mew-pocket --branch=main --commit-dirty=true
