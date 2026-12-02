@@ -17,6 +17,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const dns = require('dns').promises;
+const net = require('net');
 const { config, publicUrl } = require('./config');
 const db = require('./dbAdapter');
 const { getStorage } = require('./storage');
@@ -145,25 +147,86 @@ async function handleFileUpload(req, res) {
 
 const MAX_REDIRECTS = 5;
 
+// SSRF guard (audit F2): urlupload is unauthenticated, and the fetched bytes
+// are handed back to the caller as a downloadable file, so a fetch of an
+// internal address is a full read primitive against the hub's network.
+// Block every non-global address, resolved AND on each redirect hop. The
+// loopback test fixture opts out with URLUPLOAD_ALLOW_PRIVATE=1.
+const URLUPLOAD_ALLOW_PRIVATE = process.env.URLUPLOAD_ALLOW_PRIVATE === '1';
+
+function ipIsPrivate(ip) {
+  const v = String(ip || '').toLowerCase();
+  if (v.startsWith('::ffff:')) return ipIsPrivate(v.slice(7));
+  if (net.isIPv4(v)) {
+    const [a, b] = v.split('.').map(Number);
+    if (a === 0 || a === 10 || a === 127) return true;                       // this-network, private, loopback
+    if (a === 169 && b === 254) return true;                                  // link-local incl. cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true;                        // private
+    if (a === 192 && b === 168) return true;                                  // private
+    if (a === 100 && b >= 64 && b <= 127) return true;                       // CGNAT
+    if (a >= 224) return true;                                                // multicast + reserved
+  } else if (net.isIPv6(v)) {
+    if (v === '::' || v === '::1') return true;                               // unspecified, loopback
+    if (/^f[cd]/.test(v)) return true;                                        // unique local
+    if (/^fe[89ab]/.test(v)) return true;                                     // link local
+    if (/^ff/.test(v)) return true;                                           // multicast
+  } else {
+    return true;                                                              // not an IP: fail closed
+  }
+  return false;
+}
+
+async function assertPublicUrl(url) {
+  const parsed = new URL(String(url));
+  if (!/^https?:$/.test(parsed.protocol)) throw new Error('blocked-scheme');
+  if (URLUPLOAD_ALLOW_PRIVATE) return parsed;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  let addresses;
+  if (net.isIP(host)) {
+    addresses = [host];
+  } else {
+    const resolved = await dns.lookup(host, { all: true, verbatim: true });
+    addresses = resolved.map(entry => entry.address);
+  }
+  if (!addresses.length || addresses.some(ipIsPrivate)) throw new Error('blocked-host');
+  return parsed;
+}
+
 async function handleUrlUpload(req, res) {
   const url = String(req.body && req.body.url || '').trim();
   if (!/^https?:\/\//i.test(url)) return text(res, 400, 'That does not look like an http(s) URL.');
 
-  let parsed;
-  try { parsed = new URL(url); } catch { return text(res, 400, 'That does not look like an http(s) URL.'); }
+  let target;
+  try { target = new URL(url); } catch { return text(res, 400, 'That does not look like an http(s) URL.'); }
 
-  let response;
+  // Follow redirects manually so every hop is re-validated: a public URL that
+  // 302s to an internal address must not become a SSRF hop.
+  let response = null;
   try {
-    response = await fetch(parsed, {
-      redirect: 'follow',
-      signal: AbortSignal.timeout(30_000),
-      headers: { 'user-agent': 'SlabHost/1.0' },
-    });
-  } catch {
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      target = await assertPublicUrl(target);
+      response = await fetch(target, {
+        redirect: 'manual',
+        signal: AbortSignal.timeout(30_000),
+        headers: { 'user-agent': 'SlabHost/1.0' },
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) break;
+        target = new URL(location, target);
+        continue;
+      }
+      break;
+    }
+  } catch (err) {
+    if (err && (err.message === 'blocked-host' || err.message === 'blocked-scheme')) {
+      return text(res, 400, 'That URL points somewhere this service cannot fetch from.');
+    }
     // Mirrors the reference behaviour: unreachable hosts surface as 412.
     return text(res, 412, 'Could not reach that URL.');
   }
-  if (!response.ok || !response.body) return text(res, 412, 'Could not download that file.');
+  if (!response || !response.ok || !response.body) return text(res, 412, 'Could not download that file.');
 
   const declared = Number(response.headers.get('content-length') || 0);
   if (declared > config.maxFileSize) return text(res, 413, limitMessage());
@@ -171,7 +234,7 @@ async function handleUrlUpload(req, res) {
   // Derive a filename: Content-Disposition, then URL path, then extension by mime.
   const disposition = response.headers.get('content-disposition') || '';
   const dispMatch = /filename\*?=(?:UTF-8'')?"?([^";]+)"?/i.exec(disposition);
-  const urlName = path.basename(new URL(response.url).pathname) || '';
+  const urlName = path.basename(target.pathname) || '';
   const mime = (response.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
   const originalName =
     sanitizeOriginalName(dispMatch ? decodeURIComponent(dispMatch[1]) : urlName) ||
@@ -390,4 +453,4 @@ async function handleApi(req, res) {
   }
 }
 
-module.exports = { handleApi, allocateName, commitUpload };
+module.exports = { handleApi, allocateName, commitUpload, ipIsPrivate, assertPublicUrl };

@@ -36,7 +36,20 @@ function asyncRoute(fn) {
 }
 
 // Behind a reverse proxy, honour X-Forwarded-* so publicUrl builds correctly.
-if (process.env.TRUST_PROXY === '1') app.set('trust proxy', true);
+// Exactly ONE proxy hop is trusted: with `true`, Express would take the
+// LEFTMOST X-Forwarded-For entry, which an attacker fully controls (Cloudflare
+// APPENDS the real client IP, so spoofed entries stay in front) — that defeated
+// every per-IP throttle and the admin attempt limiter (audit F1).
+if (process.env.TRUST_PROXY === '1') {
+  app.set('trust proxy', 1);
+  // Cloudflare's CF-Connecting-IP is set by our own edge on every request and
+  // cannot be smuggled through it, so it is the authoritative client address.
+  app.use((req, res, next) => {
+    const cf = req.get('cf-connecting-ip');
+    if (cf) Object.defineProperty(req, 'ip', { value: cf, configurable: true });
+    next();
+  });
+}
 
 /* ------------------------------ middleware ------------------------------ */
 
@@ -44,6 +57,34 @@ app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
 // Coarse per-IP throttle for the upload endpoints.
 const uploadHits = new Map();
+function makeThrottle({ windowMs, max, name }) {
+  // Fixed-window per-IP limiter, shared shape with the upload throttle.
+  // Separate maps per name so one endpoint's budget never starves another's.
+  const hits = new Map();
+  return function throttle(req, res, next) {
+    if (req.method !== 'POST') return next();
+    const now = Date.now();
+    const ip = req.ip || 'unknown';
+    let entry = hits.get(ip);
+    if (!entry || now - entry.start > windowMs) {
+      entry = { start: now, count: 0 };
+      hits.set(ip, entry);
+      if (hits.size > 5000) {
+        for (const [key, value] of hits) if (now - value.start > windowMs) hits.delete(key);
+      }
+    }
+    entry.count++;
+    const resetAt = entry.start + windowMs;
+    res.setHeader('X-RateLimit-Limit', String(max));
+    res.setHeader('X-RateLimit-Remaining', String(Math.max(0, max - entry.count)));
+    res.setHeader('X-RateLimit-Reset', String(Math.floor(resetAt / 1000)));
+    if (entry.count > max) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((resetAt - now) / 1000))));
+      return res.status(429).type('text/plain').send(`Slow down a little, okay?`);
+    }
+    next();
+  };
+}
 function uploadThrottle(req, res, next) {
   if (req.method !== 'POST') return next();
   const now = Date.now();
@@ -640,7 +681,10 @@ app.get('/ops', (req, res) => res.sendFile(path.join(__dirname, 'public', 'ops.h
 
 /* ------------------------------ contact -------------------------------- */
 
-app.post('/do_contact.php', asyncRoute(async (req, res) => {
+const contactThrottle = makeThrottle({ windowMs: 10 * 60_000, max: 5, name: 'contact' });
+const registerThrottle = makeThrottle({ windowMs: 60 * 60_000, max: 5, name: 'register' });
+
+app.post('/do_contact.php', contactThrottle, asyncRoute(async (req, res) => {
   const name = String(req.body.sendername || '').slice(0, 100);
   const message = String(req.body.message || '').slice(0, 5000);
   if (!name || !message) return res.status(400).type('text/plain; charset=utf-8').send('Name and message are required.');
@@ -680,7 +724,7 @@ app.post('/user/dologin.php', asyncRoute(async (req, res) => {
   res.type('text/plain; charset=utf-8').send('Authenticated. Session cookie set.');
 }));
 
-app.post('/user/doregister.php', asyncRoute(async (req, res) => {
+app.post('/user/doregister.php', registerThrottle, asyncRoute(async (req, res) => {
   const { user, errors } = await auth.registerUser(req.body);
   if (errors) return res.status(400).type('text/plain; charset=utf-8').send(errors.join(' '));
   await auth.startSession(req, res, user);

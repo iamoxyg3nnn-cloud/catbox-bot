@@ -35,7 +35,7 @@ async function waitForServer() {
 test.before(async () => {
   server = spawn(process.execPath, ['server.js'], {
     cwd: PROJECT,
-    env: { ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token' },
+    env: { ...process.env, PORT: String(PORT), DATA_DIR, DISCORD_TRANSPORT: 'mock', NODE_UPLOAD_SECRET: 'test-secret', ADMIN_TOKEN: 'test-admin-token', URLUPLOAD_ALLOW_PRIVATE: '1' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   server.stderr.on('data', chunk => process.stderr.write(chunk));
@@ -682,4 +682,20 @@ test('admin runtime switch can pause and resume uploads', async () => {
   });
   const resumed = await uploadFile([['reqtype', 'fileupload']], 'resumed.txt', 'ok');
   assert.equal(resumed.status, 200);
+});
+
+// --- security regression tests (audit run-1) ---
+
+test('SSRF guard classifies private and global addresses', async () => {
+  const { ipIsPrivate } = require('../src/api');
+  for (const bad of ['127.0.0.1', '10.0.0.5', '172.16.0.9', '192.168.1.1', '169.254.169.254',
+    '100.64.0.1', '0.0.0.0', '224.0.0.1', '::1', '::', 'fe80::1', 'fd00::1', '::ffff:127.0.0.1', '']) {
+    assert.equal(ipIsPrivate(bad), true, `expected private: ${bad}`);
+  }
+  for (const ok of ['8.8.8.8', '1.1.1.1', '2606:4700::1111', '93.184.216.34']) {
+    assert.equal(ipIsPrivate(ok), false, `expected global: ${ok}`);
+  }
+  await assert.rejects(() => require('../src/api').assertPublicUrl('http://127.0.0.1:9/'));
+  await assert.rejects(() => require('../src/api').assertPublicUrl('ftp://example.com/x'));
+  await require('../src/api').assertPublicUrl('https://93.184.216.34/x'); // literal global IP: no DNS, must not throw
 });

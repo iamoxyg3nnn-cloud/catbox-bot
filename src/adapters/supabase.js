@@ -483,7 +483,7 @@ function adminCheck(table) {
 function adminFilter(table, options = {}) {
   const clauses = [];
   const params = new URLSearchParams();
-  const search = String(options.q || '').replace(/[*%_,]/g, '').slice(0, 120);
+  const search = String(options.q || '').replace(/[*%_,()]/g, '').slice(0, 120);
   const columns = ADMIN_SEARCH[table] || [];
   if (search && columns.length) {
     // A search term matches ANY allow-listed column, so the inner expression
