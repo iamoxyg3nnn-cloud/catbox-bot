@@ -9,3 +9,5 @@ Disallow: /ops
 Disallow: /litterbox/api.php
 
 Sitemap: https://mew-pocket.vercel.app/sitemap.xml
+
+# Frontend deploys to Cloudflare Pages automatically on changes under public/.
