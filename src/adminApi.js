@@ -208,8 +208,10 @@ function consoleAsset() {
 
 // Prevent an operator from removing every administrator, including themselves.
 async function lastAdminGuard(req, res, id, action) {
-  const admins = await db.adminQuery('users', { limit: 200 });
-  const adminRows = admins.filter(row => row.role === 'admin');
+  // Filter server-side instead of paging the first 200 users by recency: in a
+  // large database the only administrator could sit outside that window and
+  // the guard would wrongly allow deleting them.
+  const adminRows = await db.adminQuery('users', { where: { role: 'admin' }, limit: 200 });
   const target = String(id);
   const isTargetAdmin = adminRows.some(row => String(row.id) === target);
   if (isTargetAdmin && adminRows.length <= 1) {
@@ -225,6 +227,28 @@ async function lastAdminGuard(req, res, id, action) {
     return true;
   }
   return false;
+}
+
+// Full account purge: Discord bytes first, then albums, sessions and the user
+// row. Shared by the dedicated endpoint and the generic table DELETE so both
+// paths leave no orphaned files, sessions or Discord messages behind.
+async function deleteUserCompletely(req, user) {
+  // Page through the owner's files so libraries larger than one page are
+  // fully purged instead of truncated at the first 200 rows.
+  const names = [];
+  for (;;) {
+    const rows = await db.adminQuery('files', { where: { owner_hash: user.userhash }, limit: 200, offset: names.length });
+    if (!rows.length) break;
+    names.push(...rows.map(row => row.name));
+    if (rows.length < 200) break;
+  }
+  const purged = await purgeFiles(names);
+  const albums = await db.adminQuery('albums', { where: { owner_hash: user.userhash }, limit: 200 });
+  for (const album of albums) await db.deleteAlbum(album.short);
+  const sessions = await db.adminQuery('sessions', { where: { user_id: user.id }, limit: 200 });
+  for (const session of sessions) await db.adminDelete('sessions', 'token', session.token);
+  await db.adminDelete('users', 'id', user.id);
+  return { purged, albums: albums.length, sessions: sessions.length };
 }
 
 function register(app) {
@@ -422,7 +446,17 @@ function register(app) {
       record(req, 'admin.file.delete', { name: String(value).slice(0, 200) });
       return res.json(result);
     }
-    if (table === 'users' && await lastAdminGuard(req, res, value, 'delete')) return;
+    if (table === 'users') {
+      // Deleting a user through the generic table API must purge everything the
+      // dedicated endpoint purges; a bare row delete would orphan sessions,
+      // files and their Discord messages.
+      const user = await db.findUserById(value);
+      if (!user) return res.status(404).json({ error: 'User not found.' });
+      if (await lastAdminGuard(req, res, value, 'delete')) return;
+      const result = await deleteUserCompletely(req, user);
+      record(req, 'admin.user.delete', { username: user.username, id: String(value).slice(0, 120), via: 'table' });
+      return res.json({ ok: true, table, value, ...result });
+    }
     const ok = await db.adminDelete(table, TABLE_KEYS[table], value);
     record(req, 'admin.table.delete', { table, value: String(value).slice(0, 120) });
     res.json({ ok, table, value });
@@ -443,15 +477,9 @@ function register(app) {
     if (!user) return res.status(404).json({ error: 'User not found.' });
     if (await lastAdminGuard(req, res, id, 'delete')) return;
 
-    const fileRows = await db.adminQuery('files', { where: { owner_hash: user.userhash }, limit: 200 });
-    const purged = await purgeFiles(fileRows.map(row => row.name));
-    const albums = await db.adminQuery('albums', { where: { owner_hash: user.userhash }, limit: 200 });
-    for (const album of albums) await db.deleteAlbum(album.short);
-    const sessions = await db.adminQuery('sessions', { where: { user_id: id }, limit: 200 });
-    for (const session of sessions) await db.adminDelete('sessions', 'token', session.token);
-    await db.adminDelete('users', 'id', id);
+    const result = await deleteUserCompletely(req, user);
     record(req, 'admin.user.delete', { username: user.username, id: String(id).slice(0, 120) });
-    res.json({ ok: true, user: user.username, purged, albums: albums.length, sessions: sessions.length });
+    res.json({ ok: true, user: user.username, ...result });
   }));
 
   app.post('/api/admin/jobs/:id/requeue', asyncRoute(async (req, res) => {
