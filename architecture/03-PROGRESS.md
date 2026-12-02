@@ -267,3 +267,32 @@ the actual `claim_upload_job()` concurrency behaviour cannot be validated offlin
 - The Worker quota is durable via `QUOTA_KV`; the in-memory map is only a local fallback.
 - The Go worker is a scaffold; treat it as untested until compiled on a node.
 - Keep `02-PHASES.md` and this file in sync at every phase boundary.
+
+## 2026-12-02 (later): backup verification fix + old watchman retired
+
+- **Off-site KV backup root cause found and fixed** (`Supabase-Actions` @ `b6c9949`): the
+  "chunk 00000000 failed read-back verification" storm was KV eventual consistency, not
+  corruption. The runner's reads kept hitting a colo that did not yet have the just-PUT
+  value (fast 404 on brand-new keys, stale value on overwritten `latest/manifest.json`),
+  while the script only waited 5x2s=10s; propagation observed at 15-60s. Nearly every
+  snapshot push failed and each failure orphaned an ~11 MB chunk - 64 chunks (~730 MB)
+  accumulated in `catbox-supabase-backup`. Fix: `readback_verify()` polls up to 20x3s=60s
+  (the documented window), refreshes the OAuth token on mid-read 401, logs HTTP code and
+  byte counts on final failure; `cleanup_generation()` deletes a failed generation's keys
+  so orphans never pile up again. The 64 existing orphans were purged out-of-band
+  (namespace now holds only the latest complete generation + `latest/manifest.json`;
+  `cloudflare-backup.sh verify` returns "restorable, sha256 ok").
+- **The original `mewpocket-node-watchman` worker found and retired**: it was deployed in
+  the SECOND Cloudflare account (the one holding the backup KV namespace, account
+  `b5e68fb2...`) with cron `*/5 * * * *` since 2026-11-22 - this was the mystery 5-minute
+  dispatcher behind run numbers 3000+ (two systemic bugs: it treated Kong's 401 on
+  `/rest/v1/` as "Supabase down", and its 35 status-filtered GitHub API calls per tick
+  tripped secondary rate limits, making `hasActiveRun` falsely report "no active run" and
+  dispatching blind). Its cron schedule was cleared (worker kept for manual `/run`); the
+  newer `mewpocket-watchman` in the main account is the single source of revival logic.
+- **Pages <-> GitHub**: the Pages project is direct-upload, so Cloudflare's API refuses
+  to attach a Git `source` to it. A custom domain `mew-pocket.de5.net` was added to the
+  project (pending until a `CNAME mew-pocket -> mew-pocket.pages.dev` record exists), and
+  `.github/workflows/deploy-pages.yml` now auto-deploys `public/` on every push once a
+  `CLOUDFLARE_API_TOKEN` (Pages: Edit) secret is added. Full checklist:
+  `docs/cloudflare-setup.md`.
