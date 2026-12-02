@@ -85,7 +85,7 @@ async function postForm(url, fields) {
 test('ops dashboard is served as a standalone page', async () => {
   const res = await fetch(`${BASE}/ops`);
   assert.equal(res.status, 200);
-  assert.match(await res.text(), /Catbox operations/);
+  assert.match(await res.text(), /MewPocket operations/);
 });
 
 test('browser pages serve the restored interface', async () => {
