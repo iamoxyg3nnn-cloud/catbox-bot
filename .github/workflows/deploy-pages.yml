@@ -51,7 +51,7 @@ jobs:
         uses: actions/checkout@v4
       - name: Deploy to Cloudflare Pages
         if: steps.guard.outputs.skip != 'true'
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          command: pages deploy public --project-name=mew-pocket --branch=main --commit-dirty=true
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: 1e7a665cee7bac18ddef71d622ba5654
+        run: npx -y wrangler@latest pages deploy public --project-name=mew-pocket --branch=main --commit-dirty=true
