@@ -683,7 +683,7 @@ app.post('/user/dologin.php', asyncRoute(async (req, res) => {
 app.post('/user/doregister.php', asyncRoute(async (req, res) => {
   const { user, errors } = await auth.registerUser(req.body);
   if (errors) return res.status(400).type('text/plain; charset=utf-8').send(errors.join(' '));
-  await auth.startSession(res, user);
+  await auth.startSession(req, res, user);
   res.status(201).type('text/plain; charset=utf-8').send('Account created. Session cookie set.');
 }));
 

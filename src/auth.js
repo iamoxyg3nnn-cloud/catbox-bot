@@ -12,12 +12,25 @@ const { hashPassword, verifyPassword, randomUserhash, isValidEmail, parseCookies
 const SESSION_COOKIE = 'catsess';
 const USERHASH_COOKIE = 'userhash';
 
-async function startSession(res, user) {
+// Mark the session cookies Secure only when the request actually arrived over
+// HTTPS (directly or through a proxy that sets X-Forwarded-Proto). Local HTTP
+// development keeps working, while production cookies are never sent over a
+// plain-HTTP connection (OWASP Session Management cheat sheet).
+function cookieSecurity(req) {
+  if (!req) return '';
+  if (req.secure) return '; Secure';
+  const proto = String((req.headers && req.headers['x-forwarded-proto']) || '')
+    .split(',')[0].trim().toLowerCase();
+  return proto === 'https' ? '; Secure' : '';
+}
+
+async function startSession(req, res, user) {
   const { token, expiresAt } = await db.createSession(user.id, config.sessionTtlMs);
-  res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}`);
+  const secure = cookieSecurity(req);
+  res.append('Set-Cookie', `${SESSION_COOKIE}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax${secure}; Expires=${new Date(expiresAt).toUTCString()}`);
   // The userhash cookie is deliberately readable from JS: the upload form
   // reads it to tag uploads with the account, same as the reference client.
-  res.append('Set-Cookie', `${USERHASH_COOKIE}=${encodeURIComponent(user.userhash)}; Path=/; SameSite=Lax; Expires=${new Date(expiresAt).toUTCString()}`);
+  res.append('Set-Cookie', `${USERHASH_COOKIE}=${encodeURIComponent(user.userhash)}; Path=/; SameSite=Lax${secure}; Expires=${new Date(expiresAt).toUTCString()}`);
 }
 
 async function endSession(req, res) {
@@ -33,7 +46,7 @@ async function endSession(req, res) {
 async function rotateSession(req, res, user) {
   const cookies = parseCookies(req);
   if (cookies[SESSION_COOKIE]) await db.destroySession(cookies[SESSION_COOKIE]);
-  return startSession(res, user);
+  return startSession(req, res, user);
 }
 
 // Attaches req.user for the current request, if any. Calls next(err) on a
