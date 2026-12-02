@@ -93,7 +93,8 @@ function parseCidr(value) {
   return { address: address & mask, mask };
 }
 
-// Optional IP allow-list. Requires TRUST_PROXY=1 behind Vercel/Cloudflare so
+// Optional IP allow-list. Requires TRUST_PROXY=1 behind Cloudflare Pages or
+// another Cloudflare proxy so
 // req.ip reflects X-Forwarded-For rather than the edge's own address.
 function ipGuard(req, res, next) {
   const configured = String(process.env.ADMIN_ALLOWED_IPS || '').trim();

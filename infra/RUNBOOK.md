@@ -25,7 +25,7 @@ Never commit any of these. Store in GitHub Actions Secrets / Wrangler secrets.
 2. Apply `infra/supabase/schema.sql` to the **new** Supabase project.
 3. Seed `discord_bots` with the 20 bot IDs and channel IDs (no tokens in DB).
 4. Set control-plane env: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `NODE_UPLOAD_SECRET`, `MAX_FILE_SIZE=20mb`, `PUBLIC_BASE_URL`.
-5. Deploy the frontend to Vercel/Cloudflare Pages; set `API_BASE` to the Worker URL.
+5. Deploy the frontend to Cloudflare Pages (`npx wrangler pages deploy public --project-name mew-pocket --branch main`); set `API_BASE` to the Worker URL.
 6. Deploy the Worker with `wrangler deploy`; set `NODE_UPLOAD_SECRET` and `NODE_REGISTRY` via `wrangler secret put`.
 7. Build `node-worker/` on a node (`go build ./...`) and roll out to node-1..node-18 with `STAGING_DIR=D:\catbox_staging`.
 

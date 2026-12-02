@@ -4,8 +4,7 @@
  * This Worker fronts the static site in this directory and proxies the
  * backend routes to the API origin (the Express control plane behind its
  * Cloudflare tunnel), so the browser stays same-origin: session cookies,
- * the admin console and the upload endpoints all work without CORS, exactly
- * like the Vercel rewrites did before the frontend moved off Vercel.
+ * the admin console and the upload endpoints all work without CORS.
  *
  * Routing order:
  *   1. Backend routes -> proxied to API_ORIGIN (method, headers, query and

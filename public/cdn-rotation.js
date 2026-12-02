@@ -1,9 +1,8 @@
-/* Hybrid CDN rotation — steers each session between the Vercel edge and the
- * Cloudflare edge. Both origins serve the identical UI and API, so steering at
- * page-load time keeps every request same-origin (sessions and cookies keep
- * working) while still spreading traffic across both CDNs. This avoids the
- * known downsides of proxying Vercel through Cloudflare (lost IP/geo data,
- * bot-rule degradation, two independent caches).
+/* Hybrid CDN rotation — steers each session between the Cloudflare Pages
+ * frontend edge and the Cloudflare API edge. Both origins serve the identical
+ * UI and API, so steering at page-load time keeps every request same-origin
+ * (sessions and cookies keep working) while still spreading traffic across
+ * both edges instead of funneling everything through one hostname.
  *
  * Strategy:
  *   1. Probe a tiny static file (edge latency) and /api/config (API health)
