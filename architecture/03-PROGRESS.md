@@ -296,3 +296,30 @@ the actual `claim_upload_job()` concurrency behaviour cannot be validated offlin
   `.github/workflows/deploy-pages.yml` now auto-deploys `public/` on every push once a
   `CLOUDFLARE_API_TOKEN` (Pages: Edit) secret is added. Full checklist:
   `docs/cloudflare-setup.md`.
+
+## 2026-12-02 (evening): security audits + CRITICAL backup-leak incident
+
+- **Audit run-1** (quick, app repo): 5 confirmed findings, all fixed in `5c02958` -
+  unauthenticated SSRF in urlupload (per-hop private-IP blocking), XFF client-IP
+  spoofing defeating per-IP throttles (trust-proxy 1 + CF-Connecting-IP), missing
+  throttles on contact/registration, admin search hardening, and high-severity
+  body-parser/multer DoS advisories (npm audit now clean). 91/91 tests.
+- **Audit run-2** (standard, scoped: Supabase-Actions + remaining app modules):
+  - **CRITICAL F6**: the rolling `live-backup` GitHub Release on the PUBLIC
+    Supabase-Actions repo was anonymously downloadable since 2026-11-19 and
+    contained the full database (users + password hashes, live session tokens,
+    auth.users, contact PII), postgres role passwords, pgsodium root key and
+    Redis data. Verified by anonymous download + extraction.
+    Containment: release deleted; Release backup path removed from
+    snapshot-state.sh (with a defensive delete); one-time session purge wired
+    into the workflow (marker rides in the state archive); exposed credentials
+    treated as compromised. FOLLOW-UP: rotate JWT_SECRET (+ derived API keys)
+    and DB role passwords using the stack's own key-rotation scripts.
+  - Informational: fork-PR script execution (no secrets, least-privilege),
+    Discord adapter path-building hardening note.
+- **New free-tier Cloudflare hardening**: Turnstile widget on the contact form
+  (server-verified, secret in GitHub env), edge rate-limit rule on the upload
+  endpoints (60 req/10 s/IP backstop), WAF custom rule blocking scanner probes
+  (verified live: /.env and /wp-admin -> 403).
+- GitHub had a major Actions/Webhooks outage 16:26-19:00 UTC; push-triggered
+  runs were delayed during it (recovered by ~19:26 UTC).
