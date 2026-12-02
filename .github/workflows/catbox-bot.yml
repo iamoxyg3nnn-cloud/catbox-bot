@@ -198,6 +198,7 @@ jobs:
           SUPABASE_URL=$env:SUPABASE_URL
           SUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY
           NODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET
+          TURNSTILE_SECRET_KEY=$env:TURNSTILE_SECRET_KEY
           "@ | Set-Content -Path .env -Encoding utf8
 
           # The app reads process.env directly, so export the fleet to later
@@ -314,6 +315,7 @@ jobs:
           NODE_UPLOAD_SECRET: ${{ secrets.NODE_UPLOAD_SECRET }}
           ADMIN_TOKEN: ${{ secrets.ADMIN_TOKEN }}
           ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
           MAX_FILE_SIZE: 20mb
           UPLOAD_MAX_PER_MIN: ${{ vars.UPLOAD_MAX_PER_MIN || '40' }}
           DISCORD_REQUEST_CONCURRENCY: ${{ vars.DISCORD_REQUEST_CONCURRENCY || '8' }}

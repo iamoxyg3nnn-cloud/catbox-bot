@@ -449,7 +449,7 @@
     contact: {
       title: 'Contact the site operator', eyebrow: 'QUESTIONS & REPORTS',
       intro: 'Ask for help, report a broken link, or flag a file. Include enough detail to identify the issue.',
-      body: `<div class="contact-notice"><h2>Before you send</h2><p>This form stores your message in the site database for the operator to review. It does not send an email automatically. Add an email address only if you want the operator to be able to reply. Never include your password or other login credentials.</p><details class="contact-tips"><summary>Reporting a file or album?</summary><p>Include the file or album URL and explain the issue. Do not attach private files to the message.</p></details></div><form class="contact-form" id="contact-form"><div class="field-group"><label class="field-label" for="contact-name">Your name</label><input class="field" id="contact-name" name="sendername" autocomplete="name" maxlength="100" required></div><div class="field-group"><label class="field-label" for="contact-email">Reply email <span class="muted">(optional)</span></label><input class="field" id="contact-email" name="email" type="email" autocomplete="email" maxlength="200" aria-describedby="contact-email-hint"><small class="field-hint" id="contact-email-hint">Only include this if you want a reply.</small></div><div class="field-group"><label class="field-label" for="contact-message">Message</label><textarea class="field field-textarea" id="contact-message" name="message" maxlength="5000" aria-describedby="contact-message-hint" required></textarea><small class="field-hint" id="contact-message-hint">Do not include passwords, payment details, or private files.</small></div><div id="contact-status" class="upload-status" role="status" aria-live="polite"></div><button class="button button-dark" type="submit">Save message ${icon('send', true)}</button></form>`
+      body: `<div class="contact-notice"><h2>Before you send</h2><p>This form stores your message in the site database for the operator to review. It does not send an email automatically. Add an email address only if you want the operator to be able to reply. Never include your password or other login credentials.</p><details class="contact-tips"><summary>Reporting a file or album?</summary><p>Include the file or album URL and explain the issue. Do not attach private files to the message.</p></details></div><form class="contact-form" id="contact-form"><div class="field-group"><label class="field-label" for="contact-name">Your name</label><input class="field" id="contact-name" name="sendername" autocomplete="name" maxlength="100" required></div><div class="field-group"><label class="field-label" for="contact-email">Reply email <span class="muted">(optional)</span></label><input class="field" id="contact-email" name="email" type="email" autocomplete="email" maxlength="200" aria-describedby="contact-email-hint"><small class="field-hint" id="contact-email-hint">Only include this if you want a reply.</small></div><div class="field-group"><label class="field-label" for="contact-message">Message</label><textarea class="field field-textarea" id="contact-message" name="message" maxlength="5000" aria-describedby="contact-message-hint" required></textarea><small class="field-hint" id="contact-message-hint">Do not include passwords, payment details, or private files.</small></div><div id="contact-status" class="upload-status" role="status" aria-live="polite"></div><div class="field-group"><div class="cf-turnstile" data-sitekey="0x4AAAAAAGdDGzYgTxX7BJ5Y" data-theme="auto" data-action="contact"></div></div><button class="button button-dark" type="submit">Save message ${icon('send', true)}</button></form>`
     },
   };
 
@@ -1127,12 +1127,26 @@
   }
   function initContact() {
     const form = $('#contact-form'); if (!form) return;
+    // Cloudflare Turnstile (free plan): human check on the public contact
+    // endpoint. The server enforces it whenever TURNSTILE_SECRET_KEY is set;
+    // without the widget the form still works for self-hosted instances that
+    // have not configured the secret.
+    if (form.querySelector('.cf-turnstile')) {
+      if (window.turnstile) {
+        window.turnstile.render(form.querySelector('.cf-turnstile'));
+      } else {
+        const script = document.createElement('script');
+        script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+        script.async = true;
+        document.head.appendChild(script);
+      }
+    }
     form.addEventListener('submit', async event => {
       event.preventDefault(); if (!form.reportValidity() || form.dataset.submitting === 'true') return; form.dataset.submitting = 'true'; const status = $('#contact-status'); const button = form.querySelector('button'); button.disabled = true; status.textContent = 'Saving your message…'; status.setAttribute('role', 'status');
       try {
         const response = await fetch('/do_contact.php', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(new FormData(form)) });
         const message = await response.text(); status.textContent = response.ok ? message : (friendlyServerMessage(message, response) || message); status.dataset.kind = response.ok ? 'success' : 'error'; status.setAttribute('role', response.ok ? 'status' : 'alert');
-        if (response.ok) form.reset();
+        if (response.ok) { form.reset(); try { window.turnstile && window.turnstile.reset(); } catch { /* widget already fresh */ } }
       } catch { status.textContent = 'Server is down. Please wait for it and try again.'; status.dataset.kind = 'error'; status.setAttribute('role', 'alert'); }
       finally { form.dataset.submitting = 'false'; button.disabled = false; }
     });

@@ -685,6 +685,22 @@ const contactThrottle = makeThrottle({ windowMs: 10 * 60_000, max: 5, name: 'con
 const registerThrottle = makeThrottle({ windowMs: 60 * 60_000, max: 5, name: 'register' });
 
 app.post('/do_contact.php', contactThrottle, asyncRoute(async (req, res) => {
+  // Cloudflare Turnstile human check when configured (free plan). Fail closed
+  // only when the operator has enabled it; self-hosted instances without the
+  // secret keep the plain form working.
+  const turnstileSecret = process.env.TURNSTILE_SECRET_KEY;
+  if (turnstileSecret) {
+    const token = String(req.body['cf-turnstile-response'] || '');
+    const verify = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: `secret=${encodeURIComponent(turnstileSecret)}&response=${encodeURIComponent(token)}&remoteip=${encodeURIComponent(req.ip || '')}`,
+      signal: AbortSignal.timeout(10_000),
+    }).then(r => r.json()).catch(() => null);
+    if (!verify || !verify.success) {
+      return res.status(403).type('text/plain; charset=utf-8').send('Please complete the human check and try again.');
+    }
+  }
   const name = String(req.body.sendername || '').slice(0, 100);
   const message = String(req.body.message || '').slice(0, 5000);
   if (!name || !message) return res.status(400).type('text/plain; charset=utf-8').send('Name and message are required.');
