@@ -6,6 +6,11 @@
  * Cloudflare tunnel), so the browser stays same-origin: session cookies,
  * the admin console and the upload endpoints all work without CORS.
  *
+ * Zero-downtime behaviour: backend blips (session handoffs, tunnel restarts)
+ * are retried once, then answered with a stale cached /api/config when we
+ * have one, or a plain-text 503 with Retry-After — never a raw Cloudflare
+ * HTML error page.
+ *
  * Routing order:
  *   1. Backend routes -> proxied to API_ORIGIN (method, headers, query and
  *      body — including streaming uploads and Range downloads — pass through).
@@ -47,6 +52,20 @@ const PAGE_EXACT = new Set([
   '/litterbox.php',
 ]);
 
+// Public runtime data safe to cache at the edge for a short window (no
+// cookies, no user data). It keeps the site rendering with correct limits
+// during a backend session handoff.
+const CACHEABLE_EXACT = new Set(['/api/config']);
+const CACHE_TTL_SECONDS = 60;
+const PROXY_RETRIES = 1;
+const RETRY_DELAY_MS = 250;
+
+// waitUntil shim: set at the start of each fetch invocation so helper
+// functions can schedule background work (cache writes) without threading
+// the execution context through every call.
+let _waitUntil = null;
+function ctxWaitFor(promise) { if (_waitUntil) _waitUntil(promise.catch(() => {})); }
+
 function isProxyPath(pathname) {
   if (PROXY_EXACT.has(pathname)) return true;
   return PROXY_PREFIXES.some(prefix => pathname.startsWith(prefix));
@@ -57,34 +76,91 @@ function isPagePath(pathname) {
   return pathname.startsWith('/user/') || pathname.startsWith('/a/');
 }
 
+function upstreamUrl(url) {
+  const upstream = new URL(API_ORIGIN);
+  upstream.pathname = url.pathname;
+  upstream.search = url.search;
+  return upstream.toString();
+}
+
+function buildProxyInit(request, url) {
+  const headers = new Headers(request.headers);
+  // Keep the API's absolute-URL builder correct even when PUBLIC_BASE_URL
+  // is unset: with TRUST_PROXY=1 Express reads these forwarded values.
+  headers.set('X-Forwarded-Host', url.host);
+  headers.set('X-Forwarded-Proto', 'https');
+  const init = { method: request.method, headers, redirect: 'manual' };
+  if (!['GET', 'HEAD'].includes(request.method)) init.body = request.body;
+  return init;
+}
+
+function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)); }
+
+// Cloudflare tunnel errors arrive as 52x/53x; any 5xx means the backend
+// session is down or flapping and is worth one retry.
+function isRetryable(status) { return status >= 500; }
+
+async function proxyWithResilience(request, url) {
+  const init = buildProxyInit(request, url);
+  for (let attempt = 0; attempt <= PROXY_RETRIES; attempt++) {
+    if (attempt > 0) await sleep(RETRY_DELAY_MS);
+    let response;
+    try {
+      response = await fetch(upstreamUrl(url), init);
+    } catch {
+      continue; // network error: retry, then degrade
+    }
+    if (!isRetryable(response.status)) {
+      if (request.method === 'GET' && CACHEABLE_EXACT.has(url.pathname) && response.status === 200) {
+        cacheConfig(request, response);
+      }
+      return response;
+    }
+    await response.body?.cancel().catch(() => {});
+  }
+
+  // Degrade: stale cached config first, then a graceful plain-text 503.
+  if (request.method === 'GET' && CACHEABLE_EXACT.has(url.pathname)) {
+    const stale = await caches.default.match(request).catch(() => null);
+    if (stale) {
+      const headers = new Headers(stale.headers);
+      headers.set('X-MewPocket-Cache', 'stale');
+      headers.set('Retry-After', '30');
+      return new Response(stale.body, { status: 200, headers });
+    }
+  }
+  return new Response('The server is starting up. Please try again shortly.', {
+    status: 503,
+    headers: {
+      'Content-Type': 'text/plain; charset=utf-8',
+      'Retry-After': '30',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  });
+}
+
+// Cache a successful /api/config at the edge under the incoming request URL
+// (the same key cache.match uses during degradation). response.clone() tees
+// the stream so the client-facing response keeps its body. Fire and forget:
+// caching must never delay or break the response.
+function cacheConfig(request, response) {
+  try {
+    const clone = response.clone();
+    clone.headers.set('Cache-Control', `public, max-age=${CACHE_TTL_SECONDS}`);
+    ctxWaitFor(caches.default.put(request, clone));
+  } catch { /* non-fatal */ }
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
+    _waitUntil = ctx && ctx.waitUntil ? ctx.waitUntil.bind(ctx) : null;
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '') || '/';
 
     if (isProxyPath(path)) {
-      const upstream = new URL(API_ORIGIN);
-      upstream.pathname = url.pathname;
-      upstream.search = url.search;
-
-      const headers = new Headers(request.headers);
-      // Keep the API's absolute-URL builder correct even when PUBLIC_BASE_URL
-      // is unset: with TRUST_PROXY=1 Express reads these forwarded values.
-      headers.set('X-Forwarded-Host', url.host);
-      headers.set('X-Forwarded-Proto', 'https');
-
-      const init = {
-        method: request.method,
-        headers,
-        redirect: 'manual',
-      };
-      if (!['GET', 'HEAD'].includes(request.method)) {
-        init.body = request.body;
-      }
-      const response = await fetch(upstream.toString(), init);
       // Return the upstream response untouched: Set-Cookie, CSP, Range and
       // Cache-Control headers all belong to the backend that produced them.
-      return response;
+      return proxyWithResilience(request, url);
     }
 
     if (isPagePath(path) && ['GET', 'HEAD'].includes(request.method)) {

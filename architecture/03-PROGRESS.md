@@ -251,6 +251,14 @@ the actual `claim_upload_job()` concurrency behaviour cannot be validated offlin
 - Live checks passed: `/`, `/faq.php`, `/user/login.php`, `/ping.txt`, `/styles.css` all 200; `/api/config` and `/admin` correctly proxy to the API origin (they answered Cloudflare 530/1033 at deploy time only because no hub bot session was running — the same behaviour the Vercel rewrites had).
 - The Vercel project `mew-pocket` is still Git-connected and will keep auto-deploying a now-rewrite-less copy of `public/`; disconnect or delete it from the Vercel dashboard to finish the cutover.
 
+## Zero-downtime watchman (Cloudflare Worker)
+
+- Deployed `workers/mewpocket-watchman` as Cloudflare Worker `mewpocket-watchman` (https://mewpocket-watchman.mewpocketbackend.workers.dev, cron `* * * * *`, KV namespace `WATCHMAN_STATE` `811ec97a…`). Secrets: `GH_TOKEN` (the PAT), `WATCHMAN_TOKEN` (saved at `%APPDATA%\mewpocket-watchman-token.txt`), `ALERT_WEBHOOK_URL` (the Discord backup webhook).
+- Every minute it probes the hub API and the Supabase tunnel; when a service is down with **no** workflow run active/queued it dispatches that workflow via the GitHub API — this is the "node-watchman" the Supabase workflow banner has been promising. Supabase is revived first; the hub only once Supabase is up or already reviving (protects the hub's 5-retry chain budget). Flap backoff (10 min/service), KV dispatch locks, GitHub 401/403 one-hour backoff, and Discord alerts on down/recovered/dispatch events.
+- First live tick proved the design: it correctly left the healthy hub and Supabase alone (runs active) and **dispatched all five spoke repos**, which had been dead since 2026-11-22. Spokes are revived whenever fewer than 1 node heartbeats while the hub is up.
+- Free-plan limits shaped the design: KV 1,000 writes/day → state written only on transitions/dispatches; 50 subrequests/tick; 10 ms CPU per cron (all waits are network).
+- The Pages `_worker.js` gateway now retries the API origin once on 5xx, then degrades gracefully: stale cached `/api/config` (60 s edge cache, `X-MewPocket-Cache: stale`) or a plain-text 503 with `Retry-After` — never a raw Cloudflare HTML error page. Two bugs found and fixed during verification: `new Response(response.body, …)` detaches the original stream (use `response.clone()`), and the cache key must be the incoming request URL, not the upstream URL.
+
 ## Handoff notes / gotchas
 - Checkout directory is literally named `node_modules`; `bootstrap.js` sets `NODE_PATH` and must stay first in `server.js`.
 - No production code writes permanent bytes to local disk. `STAGING_DIR` (`D:\catbox_staging` in production) and `data/tmp` locally are transient.
