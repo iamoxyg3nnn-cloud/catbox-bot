@@ -8,6 +8,6 @@ Disallow: /i/
 Disallow: /ops
 Disallow: /litterbox/api.php
 
-Sitemap: https://mew-pocket.vercel.app/sitemap.xml
+Sitemap: https://mew-pocket.de5.net/sitemap.xml
 
 # Frontend deploys to Cloudflare Pages automatically on changes under public/.
