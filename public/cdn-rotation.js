@@ -19,8 +19,8 @@
   'use strict';
 
   const ORIGINS = [
-    { id: 'vercel', name: 'Vercel', origin: 'https://mew-pocket.vercel.app' },
-    { id: 'cloudflare', name: 'Cloudflare', origin: 'https://api.mew-pocket.de5.net' },
+    { id: 'pages', name: 'Cloudflare Pages', origin: 'https://mew-pocket.pages.dev' },
+    { id: 'cloudflare', name: 'Cloudflare API', origin: 'https://api.mew-pocket.de5.net' },
   ];
 
   const STICKY_KEY = 'mew-cdn-sticky';
@@ -164,9 +164,9 @@
     location.replace(target.origin + location.pathname + location.search + location.hash);
   }
 
-  // Explicit override: ?cdn=vercel / ?cdn=cloudflare (handy for testing).
+  // Explicit override: ?cdn=pages / ?cdn=cloudflare (handy for testing).
   const forced = new URLSearchParams(location.search).get('cdn');
-  if (forced === 'vercel' || forced === 'cloudflare') {
+  if (forced === 'pages' || forced === 'cloudflare') {
     const target = ORIGINS.find(o => o.id === forced);
     if (target) {
       state.chosen = target;

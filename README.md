@@ -43,7 +43,7 @@ Optional environment variables:
 | `UPSTASH_REDIS_REST_TOKEN` | unset           | Upstash REST token                                        |
 | `NODE_UPLOAD_SECRET` | unset                | Shared secret for `/internal/files` and node `/upload`    |
 | `ADMIN_TOKEN`        | unset                | Enables token exchange for the `/admin` operator console  |
-| `ADMIN_ALLOWED_ORIGINS` | Vercel + API origins | Comma-separated HTTPS origins allowed to mutate admin state |
+| `ADMIN_ALLOWED_ORIGINS` | Pages + API origins | Comma-separated HTTPS origins allowed to mutate admin state |
 | `ADMIN_ALLOWED_IPS`  | unset                | Optional comma-separated IPs/CIDRs allowed to reach `/admin` |
 | `ADMIN_OTP_SECRET`   | unset                | Optional Base32 TOTP secret for operator step-up MFA       |
 | `ADMIN_MFA_REQUIRED` | `0`                  | Set to `1` to require TOTP for all admin writes            |
@@ -66,7 +66,7 @@ recreated (empty) on the next start.
 - `POST /internal/nodes/heartbeat` — node load heartbeat (requires `X-Catbox-Secret`)
 - `POST /internal/journal` — report a Discord write whose metadata commit failed
 - `POST /internal/journal/reconcile` — trigger a reconciliation pass manually
-- `GET /admin` — operator console (requires an admin account or `ADMIN_TOKEN`; Vercel rewrites here from its own `/admin`)
+- `GET /admin` — operator console (requires an admin account or `ADMIN_TOKEN`; the Cloudflare Pages worker proxies here from its own `/admin`)
 - Browser pages are served at `/`, `/litterbox.php`, `/faq.php`, `/tools.php`, `/legal.php`, `/contact.php`, `/user/login.php`, `/user/register.php`, `/user/forgotpassword.php`, `/user/index.php`, `/user/albums.php`, and `/a/<short>`.
 - Account form actions remain available as plain-text POST endpoints: `/user/dologin.php`, `/user/doregister.php`, `/user/reset_password.php`; `GET /user/logout.php` ends a session.
 - The signed-in library uses `GET /api/dashboard` for the current account's files and albums, and `GET /api/albums/<short>` for public album contents.
@@ -108,9 +108,10 @@ Prevention and HTTP Headers cheat sheets):
   administrator cannot be demoted or deleted;
 - optional TOTP step-up via `ADMIN_OTP_SECRET` (set `ADMIN_MFA_REQUIRED=1` to
   enforce it), and an optional IP/CIDR allow-list via `ADMIN_ALLOWED_IPS`
-  (set `TRUST_PROXY=1` behind Vercel/Cloudflare).
+  (set `TRUST_PROXY=1` behind Cloudflare Pages/Cloudflare).
 
-The Vercel frontend rewrites `/admin` to the API origin so the admin cookie is
+The Cloudflare Pages worker (`public/_worker.js`) proxies `/admin` to the API
+origin so the admin cookie is
 same-origin. Session tokens are excluded from the public metrics endpoint, and
 password hashes are stripped from all admin responses.
 

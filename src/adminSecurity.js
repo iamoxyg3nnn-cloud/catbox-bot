@@ -7,7 +7,7 @@ const MUTATING = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 
 function allowedOrigins() {
   const origins = new Set([
-    'https://mew-pocket.vercel.app',
+    'https://mew-pocket.pages.dev',
     'https://api.mew-pocket.de5.net',
   ]);
   for (const value of [process.env.ADMIN_ALLOWED_ORIGINS, process.env.PUBLIC_BASE_URL]) {

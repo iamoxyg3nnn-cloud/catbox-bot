@@ -271,7 +271,8 @@ function register(app) {
   }));
 
   // The console itself is served from the API origin so its session cookie is
-  // same-origin. Vercel rewrites /admin here (see public/vercel.json).
+  // same-origin. The Cloudflare Pages worker proxies /admin here (see
+  // public/_worker.js).
   app.get('/admin', (req, res) => {
     adminSecurity.securityHeaders(req, res, () => {});
     const { html, scriptHashes, styleHashes } = consoleAsset();
