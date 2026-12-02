@@ -702,6 +702,16 @@ app.get('/user/logout.php', asyncRoute(async (req, res) => {
 /* ------------------------------ 404 & boot ------------------------------ */
 
 function notFound(req, res) {
+  // Browsers that cold-load an unknown URL (mistyped link, stale bookmark)
+  // get the SPA shell with a 404 status so the app's own not-found page
+  // renders — the API origin is a first-class entry point via the hybrid CDN
+  // rotation. Everything else (API clients, curl, asset probes) keeps the
+  // plain-text 404 contract.
+  const acceptsHtml = String(req.headers.accept || '').includes('text/html');
+  const looksLikeAsset = /\.[a-z0-9]{1,8}$/i.test(req.path || '');
+  if (req.method === 'GET' && acceptsHtml && !looksLikeAsset) {
+    return res.status(404).type('html').sendFile(path.join(__dirname, 'public', 'index.html'));
+  }
   res.status(404).type('text/plain; charset=utf-8').send('Not found.');
 }
 app.use(notFound);
