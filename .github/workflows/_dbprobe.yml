@@ -12,6 +12,15 @@ jobs:
         with:
           repository: iamoxyg3nnn-cloud/catbox-bot
           path: hub
+      - name: relay with bogus apikey (runner IP)
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+        run: |
+          echo "base=$SUPABASE_URL"
+          curl -sS -o /tmp/rb.txt -w 'relay-status=%{http_code}\n' --max-time 30 \
+            -H "apikey: bogus" \
+            "$SUPABASE_URL/rest/v1/nodes?order=node_id.asc" || true
+          head -c 200 /tmp/rb.txt; echo
       - name: listNodes via adapter
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
