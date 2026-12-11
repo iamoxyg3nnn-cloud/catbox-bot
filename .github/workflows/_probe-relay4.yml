@@ -1,0 +1,27 @@
+name: _probe-relay4
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: distinguish edge vs header
+        run: |
+          RELAY="https://mewpocket-watchman.mewpocketbackend.workers.dev/supabase/U3WdeowCrzxK7EkhZat2vRIlL6iXMGFy1TO8jpuqJHQPf9bD"
+          HEALTH="https://mewpocket-watchman.mewpocketbackend.workers.dev/__watchman/health"
+          echo "== curl health =="
+          curl -s -w "\nstatus=%{http_code}\n" --max-time 15 "$HEALTH" | head -c 200; echo
+          echo "== node health =="
+          node -e "fetch(process.argv[1],{signal:AbortSignal.timeout(15000)}).then(async r=>{console.log('status='+r.status);console.log('body='+(await r.text()).slice(0,150))}).catch(e=>console.log('err='+e))" "$HEALTH"
+          echo "== curl relay =="
+          curl -s -w "\nstatus=%{http_code}\n" --max-time 15 -H "apikey: bogus" "$RELAY/rest/v1/nodes" | head -c 200; echo
+          echo "== node relay plain =="
+          node -e "fetch(process.argv[1],{signal:AbortSignal.timeout(15000)}).then(async r=>{console.log('status='+r.status);console.log('body='+(await r.text()).slice(0,150))}).catch(e=>console.log('err='+e))" "$RELAY/rest/v1/nodes"
+          echo "== curl relay node-ish headers =="
+          curl -s -w "\nstatus=%{http_code}\n" --max-time 15 -H "apikey: bogus" -H "accept-language: *" -H "sec-fetch-mode: cors" -H "accept-encoding: gzip, deflate" "$RELAY/rest/v1/nodes" | head -c 200; echo
+          echo "== node relay curl-ish headers =="
+          node -e "fetch(process.argv[1],{headers:{'user-agent':'curl/8.5.0','accept':'*/*'},signal:AbortSignal.timeout(15000)}).then(async r=>{console.log('status='+r.status);console.log('body='+(await r.text()).slice(0,150))}).catch(e=>console.log('err='+e))" "$RELAY/rest/v1/nodes"
+          echo "== node direct supabase =="
+          node -e "fetch('https://supabase.mew-pocket.de5.net/rest/v1/nodes',{signal:AbortSignal.timeout(15000)}).then(async r=>{console.log('status='+r.status);console.log('body='+(await r.text()).slice(0,150))}).catch(e=>console.log('err='+e))"
