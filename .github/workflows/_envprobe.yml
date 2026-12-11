@@ -1,0 +1,24 @@
+name: env probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Inspect SUPABASE_URL shape
+        env:
+          SUP: ${{ secrets.SUPABASE_URL }}
+        run: |
+          echo "length=${#SUP}"
+          case "$SUP" in
+            https://supabase.*) echo "kind=direct" ;;
+            https://mewpocket-watchman.*) echo "kind=relay" ;;
+            http://*) echo "kind=http" ;;
+            "") echo "kind=empty" ;;
+            *) echo "kind=other host" ;;
+          esac
+          echo "has-supabase-token=$([ -n "${SUP#*SUPABASE_URL}" ] && echo x || echo y)"
+          echo "sha256=$(printf '%s' "$SUP" | sha256sum | cut -c1-16)"
