@@ -104,7 +104,18 @@ async function ghFetch(env, path, init = {}) {
 async function activeRuns(env, repo, workflow) {
   const res = await ghFetch(env, `/repos/${repo}/actions/workflows/${workflow}/runs?per_page=10`);
   if (res.status === 200 && res.body && Array.isArray(res.body.workflow_runs)) {
-    const active = res.body.workflow_runs.filter(run => run.status !== 'completed');
+    const now = Date.now();
+    const active = res.body.workflow_runs.filter(run => {
+      if (run.status === 'completed') return false;
+      // A run stuck in "queued" for over 30 minutes never starts and can no
+      // longer be cancelled (GitHub answers 409). Treat it as a ghost so it
+      // does not block every future dispatch for this service.
+      if (run.status === 'queued') {
+        const created = Date.parse(run.created_at || run.run_started_at || '');
+        if (Number.isFinite(created) && now - created > 30 * 60_000) return false;
+      }
+      return true;
+    });
     return { active: active.length > 0, runs: active.length };
   }
   // 401/403 = token or rate-limit problem; anything else = unknown state.
