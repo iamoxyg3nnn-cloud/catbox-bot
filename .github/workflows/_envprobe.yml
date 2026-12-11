@@ -22,3 +22,12 @@ jobs:
           esac
           echo "has-supabase-token=$([ -n "${SUP#*SUPABASE_URL}" ] && echo x || echo y)"
           echo "sha256=$(printf '%s' "$SUP" | sha256sum | cut -c1-16)"
+
+      - name: Probe worker hosts from this runner IP
+        run: |
+          for u in "https://mewpocket-watchman.mewpocketbackend.workers.dev/__watchman/health" "https://sbproxyprobe.mewpocketbackend.workers.dev/probe"; do
+            echo "--- $u"
+            curl -sS -D /tmp/h -o /tmp/b -w 'status=%{http_code}\n' --max-time 25 "$u" || true
+            grep -i -E '^(cf-mitigated|server):' /tmp/h || true
+            head -c 200 /tmp/b; echo
+          done
