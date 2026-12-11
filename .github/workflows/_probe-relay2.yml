@@ -1,0 +1,21 @@
+name: _probe-relay2
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: curl probe
+        run: |
+          BASE="https://mewpocket-watchman.mewpocketbackend.workers.dev/supabase/U3WdeowCrzxK7EkhZat2vRIlL6iXMGFy1TO8jpuqJHQPf9bD"
+          echo "curl start"
+          curl -s -D /tmp/curl.h -o /tmp/curl.b -w "curl_status=%{http_code}\n" -H "apikey: bogus" "$BASE/rest/v1/nodes?select=node_id"
+          grep -iE "^(HTTP|cf-mitigated)" /tmp/curl.h
+          echo "curl body:"; head -c 200 /tmp/curl.b; echo
+      - name: node probe
+        run: |
+          BASE="https://mewpocket-watchman.mewpocketbackend.workers.dev/supabase/U3WdeowCrzxK7EkhZat2vRIlL6iXMGFy1TO8jpuqJHQPf9bD"
+          echo "node start"
+          node -e "fetch(process.argv[1],{headers:{apikey:'bogus'}}).then(async r=>{console.log('node_status='+r.status);console.log('node_body='+ (await r.text()).slice(0,200))}).catch(e=>console.log('node_err='+e))" "$BASE/rest/v1/nodes?select=node_id"
