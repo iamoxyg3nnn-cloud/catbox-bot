@@ -23,6 +23,17 @@ jobs:
           echo "has-supabase-token=$([ -n "${SUP#*SUPABASE_URL}" ] && echo x || echo y)"
           echo "sha256=$(printf '%s' "$SUP" | sha256sum | cut -c1-16)"
 
+      - name: Probe the relay with the service-role key
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          curl -sS -D /tmp/rh -o /tmp/rb -w 'relay-status=%{http_code}\n' --max-time 30 \
+            -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            "$SUPABASE_URL/rest/v1/discord_bots?select=bot_id&limit=1" || true
+          head -c 400 /tmp/rb; echo
+
       - name: Probe worker hosts from this runner IP
         run: |
           for u in "https://mewpocket-watchman.mewpocketbackend.workers.dev/__watchman/health" "https://sbproxyprobe.mewpocketbackend.workers.dev/probe" "https://sbproxyprobe2.mewpocketbackend.workers.dev/a" "https://sbproxyprobe2.mewpocketbackend.workers.dev/b" "https://sbproxyprobe2.mewpocketbackend.workers.dev/c"; do
