@@ -368,7 +368,6 @@ async function proxySupabase(request, env, url) {
   try {
     const upstream = await fetch(`${origin}${path}${url.search}`, init);
     const outHeaders = new Headers(upstream.headers);
-    outHeaders.set('x-relay-ver', 'clean2');
     // The runtime re-encodes/re-frames the body; a copied content-length or
     // content-encoding from the origin makes the response unreadable.
     for (const name of ['content-encoding', 'content-length', 'transfer-encoding', 'connection']) {
