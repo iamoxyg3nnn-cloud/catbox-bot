@@ -1,0 +1,23 @@
+name: _probe-relay3
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: node probe variants
+        run: |
+          BASE="https://mewpocket-watchman.mewpocketbackend.workers.dev/supabase/U3WdeowCrzxK7EkhZat2vRIlL6iXMGFy1TO8jpuqJHQPf9bD"
+          URL="$BASE/rest/v1/nodes?select=node_id"
+          echo "variant=plain"
+          node -e "fetch(process.argv[1],{headers:{}}).then(async r=>{console.log('status='+r.status);console.log('body='+ (await r.text()).slice(0,120))}).catch(e=>console.log('err='+e))" "$URL"
+          echo "variant=apikey"
+          node -e "fetch(process.argv[1],{headers:{apikey:'bogus'}}).then(async r=>{console.log('status='+r.status);console.log('body='+ (await r.text()).slice(0,120))}).catch(e=>console.log('err='+e))" "$URL"
+          echo "variant=apikey-secfetch"
+          node -e "fetch(process.argv[1],{headers:{apikey:'bogus','sec-fetch-mode':'cors'}}).then(async r=>{console.log('status='+r.status);console.log('body='+ (await r.text()).slice(0,120))}).catch(e=>console.log('err='+e))" "$URL"
+          echo "variant=apikey-acceptlang"
+          node -e "fetch(process.argv[1],{headers:{apikey:'bogus','accept-language':'en-US'}}).then(async r=>{console.log('status='+r.status);console.log('body='+ (await r.text()).slice(0,120))}).catch(e=>console.log('err='+e))" "$URL"
+          echo "variant=apikey-secfetch-acceptlang"
+          node -e "fetch(process.argv[1],{headers:{apikey:'bogus','sec-fetch-mode':'cors','accept-language':'en-US'}}).then(async r=>{console.log('status='+r.status);console.log('body='+ (await r.text()).slice(0,120))}).catch(e=>console.log('err='+e))" "$URL"
