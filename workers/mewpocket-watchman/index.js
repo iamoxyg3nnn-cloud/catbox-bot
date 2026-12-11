@@ -74,7 +74,14 @@ async function probe(url, headers = {}) {
       cache: 'no-store',
       redirect: 'manual',
     });
-    return { up: response.status < 500, status: response.status, ms: Date.now() - started };
+    const ms = Date.now() - started;
+    // A Cloudflare managed challenge (403 + cf-mitigated: challenge) means the
+    // edge answered but the origin never did. Treat it as down: otherwise a
+    // blocked origin looks healthy forever and no recovery run is dispatched.
+    if (response.headers.get('cf-mitigated')) {
+      return { up: false, status: response.status, ms, error: 'cloudflare-challenge' };
+    }
+    return { up: response.status < 500, status: response.status, ms };
   } catch (error) {
     return { up: false, status: 0, ms: Date.now() - started, error: String(error.message || error).slice(0, 120) };
   }
@@ -107,10 +114,11 @@ async function activeRuns(env, repo, workflow) {
     const now = Date.now();
     const active = res.body.workflow_runs.filter(run => {
       if (run.status === 'completed') return false;
-      // A run stuck in "queued" for over 30 minutes never starts and can no
-      // longer be cancelled (GitHub answers 409). Treat it as a ghost so it
-      // does not block every future dispatch for this service.
-      if (run.status === 'queued') {
+      // A run stuck in a pre-start state for over 30 minutes never starts and
+      // can no longer be cancelled (GitHub answers 409). Treat it as a ghost
+      // so it does not block every future dispatch for this service.
+      if (run.status === 'queued' || run.status === 'pending'
+          || run.status === 'waiting' || run.status === 'requested') {
         const created = Date.parse(run.created_at || run.run_started_at || '');
         if (Number.isFinite(created) && now - created > 30 * 60_000) return false;
       }
@@ -288,15 +296,93 @@ async function tick(env) {
   return report;
 }
 
+/* --------------------------- supabase API proxy ------------------------- */
+// GitHub-hosted runners get a Cloudflare managed challenge on the public
+// Supabase hostname (the free subdomain's zone enables Bot Fight Mode for
+// datacenter IPs), so the hub cannot talk to PostgREST/Kong directly. Worker
+// subrequests are not challenged, so /supabase/<token>/... forwards the
+// request to the tunnel origin. The token keeps this from being a free,
+// unauthenticated relay; it is stored as a Worker secret and embedded in the
+// hub's SUPABASE_URL.
+async function secretEquals(expected, supplied) {
+  if (!expected || !supplied) return false;
+  const a = new TextEncoder().encode(String(supplied));
+  const b = new TextEncoder().encode(String(expected));
+  if (a.length !== b.length) return false;
+  const [da, db] = await Promise.all([
+    crypto.subtle.digest('SHA-256', a),
+    crypto.subtle.digest('SHA-256', b),
+  ]);
+  const va = new Uint8Array(da);
+  const vb = new Uint8Array(db);
+  let diff = 0;
+  for (let i = 0; i < va.length; i++) diff |= va[i] ^ vb[i];
+  return diff === 0;
+}
+
+async function proxySupabase(request, env, url) {
+  const prefix = '/supabase/';
+  const rest = url.pathname.slice(prefix.length);
+  const slash = rest.indexOf('/');
+  const token = slash < 0 ? '' : rest.slice(0, slash);
+  const path = slash < 0 ? '' : rest.slice(slash);
+  // 404 (not 401) so the proxy is not advertised as a resource.
+  if (!path || !(await secretEquals(env.SUPABASE_PROXY_TOKEN, token))) {
+    return new Response('Not found.', { status: 404 });
+  }
+
+  const origin = String(env.SUPABASE_ORIGIN || 'https://supabase.mew-pocket.de5.net').replace(/\/+$/, '');
+  const headers = new Headers(request.headers);
+  for (const name of [
+    'host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive',
+    'cf-connecting-ip', 'cf-ipcountry', 'cf-ray', 'cf-visitor', 'cf-worker',
+    'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip',
+  ]) {
+    headers.delete(name);
+  }
+
+  const init = {
+    method: request.method,
+    headers,
+    redirect: 'manual',
+    cache: 'no-store',
+    signal: AbortSignal.timeout(60_000),
+  };
+  if (request.method !== 'GET' && request.method !== 'HEAD') init.body = request.body;
+
+  try {
+    const upstream = await fetch(`${origin}${path}${url.search}`, init);
+    const outHeaders = new Headers(upstream.headers);
+    // The runtime re-encodes/re-frames the body; a copied content-length or
+    // content-encoding from the origin makes the response unreadable.
+    for (const name of ['content-encoding', 'content-length', 'transfer-encoding', 'connection']) {
+      outHeaders.delete(name);
+    }
+    return new Response(upstream.body, {
+      status: upstream.status,
+      statusText: upstream.statusText,
+      headers: outHeaders,
+    });
+  } catch (error) {
+    return new Response(JSON.stringify({ error: 'Supabase proxy failed', detail: String(error.message || error).slice(0, 200) }), {
+      status: 502,
+      headers: JSON_HEADERS,
+    });
+  }
+}
+
 /* ------------------------------ http surface ---------------------------- */
 
-function authorized(request, env) {
+async function authorized(request, env) {
   const token = env.WATCHMAN_TOKEN;
   if (!token) return false;
   const supplied = request.headers.get('x-watchman-token') || '';
-  const a = Buffer.from(String(supplied));
-  const b = Buffer.from(String(token));
-  return a.length === b.length && crypto.subtle ? timingSafeEqual(a, b) : false;
+  // Compare byte arrays directly: the previous version returned an unawaited
+  // Promise, which is always truthy, so any value with the right length passed.
+  const a = new TextEncoder().encode(supplied);
+  const b = new TextEncoder().encode(token);
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
 }
 
 async function timingSafeEqual(a, b) {
@@ -325,7 +411,10 @@ export default {
       // Cheap unauthenticated liveness for external uptime monitors.
       return new Response(JSON.stringify({ ok: true, at: new Date().toISOString() }), { headers: JSON_HEADERS });
     }
-    if (!authorized(request, env)) {
+    if (url.pathname.startsWith('/supabase/')) {
+      return proxySupabase(request, env, url);
+    }
+    if (!(await authorized(request, env))) {
       return new Response(JSON.stringify({ error: 'Unauthorized.' }), { status: 401, headers: JSON_HEADERS });
     }
     if (url.pathname === '/__watchman/trigger' && request.method === 'POST') {

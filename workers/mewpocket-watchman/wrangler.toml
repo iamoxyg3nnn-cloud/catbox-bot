@@ -33,8 +33,12 @@ SPOKE_MIN_HEALTHY = "1"
 # Spoke repos (public -> Actions minutes are free). Comma-separated.
 SPOKE_REPOS = "iamoxyg3nnn-cloud/catbox-bot-1,iamoxyg3nnn-cloud/catbox-bot-2,iamoxyg3nnn-cloud/catbox-bot-3,iamoxyg3nnn-cloud/catbox-bot-4,iamoxyg3nnn-cloud/catbox-bot-5"
 WORKFLOW_SPOKE = "catbox-spoke.yml"
+# Origin for the /supabase/<token>/... relay. GitHub runner IPs are challenged
+# by the public zone's bot protection; Worker egress is not.
+SUPABASE_ORIGIN = "https://supabase.mew-pocket.de5.net"
 
 # Secrets (set with `wrangler secret put`, never commit values):
 #   GH_TOKEN         - GitHub PAT with repo actions:write (workflow dispatch)
 #   WATCHMAN_TOKEN   - random token guarding /__watchman/trigger and /status
+#   SUPABASE_PROXY_TOKEN - random token embedded in the hub's SUPABASE_URL
 #   ALERT_WEBHOOK_URL - optional Discord-style webhook for up/down alerts

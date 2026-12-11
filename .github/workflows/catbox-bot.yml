@@ -164,6 +164,7 @@ jobs:
           CATBOX_CHANNEL_3: ${{ vars.CATBOX_CHANNEL_3 }}
           CATBOX_CHANNEL_4: ${{ vars.CATBOX_CHANNEL_4 }}
           CATBOX_CHANNEL_5: ${{ vars.CATBOX_CHANNEL_5 }}
+          TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
         run: |
           # config.parseBots() consumes DISCORD_BOTS as a JSON array. primary
           # stays on the original channel because the metadata mirror reads
@@ -248,30 +249,37 @@ jobs:
 
           # Supabase is hosted by a separate workflow. Wait for its metadata
           # endpoint rather than racing it (a 502 here used to fail the job).
+          # SUPABASE_URL points at the watchman's /supabase relay: GitHub
+          # runner IPs are challenged by the public zone's bot protection, but
+          # Worker egress is not.
           Write-Host 'Waiting for Supabase metadata endpoint...'
           $ready = $false
-          foreach ($i in 1..120) {
+          $last = 'no response'
+          foreach ($i in 1..90) {
             try {
               $response = Invoke-WebRequest -Uri "$env:SUPABASE_URL/rest/v1/" -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } -UseBasicParsing -TimeoutSec 15 -SkipHttpErrorCheck
               $code = [int]$response.StatusCode
-              # Cloudflare 530 means a dead tunnel and a 403 is a managed
-              # challenge, not a healthy origin. Only accept a real answer.
-              if (($code -ge 200 -and $code -lt 400) -or $code -eq 401) {
+              $last = "HTTP $code"
+              # 401/403/404 are real edge answers, not a dead tunnel (530) or
+              # a timeout. The Supabase runner starts its tunnel only after the
+              # database is restored, so any answer proves the stack is up.
+              if ($code -ge 200 -and $code -lt 500) {
                 $ready = $true
-                Write-Host "Supabase ready after $i checks (HTTP $code)."
+                Write-Host "Supabase ready after $i checks ($last)."
                 break
               }
-            } catch { } # Cloudflare 530/403 or a timeout - keep waiting.
+            } catch { $last = $_.Exception.Message }
+            if (($i % 6) -eq 0) { Write-Host "still waiting for Supabase ($last)" }
             Start-Sleep -Seconds 10
           }
-          if (-not $ready) { Write-Error '::error::Supabase never became ready'; exit 1 }
+          if (-not $ready) { Write-Error "::error::Supabase never became ready (last: $last)"; exit 1 }
 
           # The Supabase workflow applies infra/supabase/schema.sql directly on
           # its runner before starting the tunnel. Keep this remote call as a
           # best-effort fallback: Cloudflare managed challenges datacenter IPs,
           # so a 403 here must not take the whole hub down.
           $applied = $false
-          for ($attempt = 1; $attempt -le 6; $attempt++) {
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
             try {
               Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/migrate" -Headers $headers -ContentType 'application/json' -Body $payload -TimeoutSec 30 | Out-Null
               Write-Host 'Metadata schema applied (idempotent).'
@@ -384,9 +392,14 @@ jobs:
           Write-Host "Started $($tunnelProcs.Count) cloudflared connectors for $env:PUBLIC_BASE_URL"
 
           try {
-            # Readiness: local control plane AND the public tunnel URL.
+            # Readiness: the local control plane must answer 200. The public
+            # probe only proves the tunnel is wired; this zone's bot
+            # protection challenges datacenter IPs (403 + cf-mitigated), and a
+            # GitHub runner will never see the 200 a browser gets. Treat a
+            # challenge as "edge reachable" instead of failing the whole run.
             $ready = $false
             $deadline = (Get-Date).AddSeconds(180)
+            $lastPublic = 'no response'
             while ((Get-Date) -lt $deadline) {
               if ($serverProc.HasExited) {
                 Write-Error "::error::Control plane exited before becoming ready"
@@ -402,16 +415,24 @@ jobs:
               }
               try {
                 $local = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 5 -SkipHttpErrorCheck
-                $public = Invoke-WebRequest -Uri "$env:PUBLIC_BASE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
-                if ([int]$local.StatusCode -eq 200 -and [int]$public.StatusCode -eq 200) {
-                  $ready = $true
-                  break
+                $localCode = [int]$local.StatusCode
+                if ($localCode -eq 200) {
+                  try {
+                    $public = Invoke-WebRequest -Uri "$env:PUBLIC_BASE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+                    $publicCode = [int]$public.StatusCode
+                    $lastPublic = "HTTP $publicCode"
+                    # 2xx/3xx = live; 403 = Cloudflare challenge on the runner.
+                    if (($publicCode -ge 200 -and $publicCode -lt 400) -or $publicCode -eq 403) {
+                      $ready = $true
+                      break
+                    }
+                  } catch { $lastPublic = $_.Exception.Message }
                 }
               } catch { } # Not ready yet.
               Start-Sleep -Seconds 5
             }
             if (-not $ready) {
-              Write-Error '::error::Control plane did not become publicly ready in 180s'
+              Write-Error "::error::Control plane did not become publicly ready in 180s (local=$localCode, public=$lastPublic)"
               Get-Content $serverLog, $serverErr -Tail 100 -ErrorAction SilentlyContinue
               for ($i = 0; $i -lt $tunnelCount; $i++) {
                 Get-Content $tunnelLogs[$i], $tunnelErrs[$i] -Tail 100 -ErrorAction SilentlyContinue
@@ -435,6 +456,7 @@ jobs:
             # never reaches SESSION_COMPLETE and would count as a failed link.
             $end = (Get-Date).AddMinutes(330)
             $serverLines = 0
+            $probeFailures = 0
             while ((Get-Date) -lt $end) {
               if ($serverProc.HasExited) {
                 Write-Error "::error::Control plane exited unexpectedly (exit code $($serverProc.ExitCode))"
@@ -450,12 +472,16 @@ jobs:
               }
 
               $all = @(Get-Content $serverLog -ErrorAction SilentlyContinue)
+              # The file can be truncated/rotated; a stale counter would then
+              # silently stop streaming until it grew past the old length.
+              if ($all.Count -lt $serverLines) { $serverLines = 0 }
               if ($all.Count -gt $serverLines) {
                 $all[$serverLines..($all.Count - 1)] | ForEach-Object { Write-Host $_ }
                 $serverLines = $all.Count
               }
               for ($i = 0; $i -lt $tunnelCount; $i++) {
                 $all = @(Get-Content $tunnelLogs[$i] -ErrorAction SilentlyContinue)
+                if ($all.Count -lt $tunnelLines[$i]) { $tunnelLines[$i] = 0 }
                 if ($all.Count -gt $tunnelLines[$i]) {
                   $all[$tunnelLines[$i]..($all.Count - 1)] | ForEach-Object { Write-Host "[tunnel $($i + 1)] $_" }
                   $tunnelLines[$i] = $all.Count
@@ -467,6 +493,38 @@ jobs:
                 $probe = Invoke-WebRequest -Uri "$env:PUBLIC_BASE_URL/api/config" -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
                 $code = [int]$probe.StatusCode
               } catch { } # Record HTTP 0 for this heartbeat.
+              # 403 is the zone's bot challenge for this datacenter IP, not an
+              # outage. Only 0 (no answer) and 5xx/530 mean the tunnel is gone.
+              if ($code -eq 0 -or $code -ge 500) { $probeFailures++ } else { $probeFailures = 0 }
+              if ($probeFailures -ge 8) {
+                Write-Warning "Public probe failed $probeFailures consecutive times (HTTP $code); checking the local control plane"
+                $localOk = $false
+                try {
+                  $localProbe = Invoke-WebRequest -Uri 'http://localhost:3000/api/config' -UseBasicParsing -TimeoutSec 5 -SkipHttpErrorCheck
+                  $localOk = [int]$localProbe.StatusCode -eq 200
+                } catch { }
+                if ($localOk) {
+                  Write-Host 'Local control plane is healthy but the tunnel is not; restarting cloudflared connectors.'
+                  foreach ($proc in $tunnelProcs) {
+                    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                    [void]$proc.WaitForExit(5000)
+                  }
+                  Start-Sleep -Seconds 3
+                  $tunnelProcs = @()
+                  for ($i = 0; $i -lt $tunnelCount; $i++) {
+                    # Redirecting the new process truncates these files.
+                    $tunnelLines[$i] = 0
+                    $tunnelProcs += Start-Process -FilePath $cloudflared `
+                      -ArgumentList @('tunnel', '--no-autoupdate', 'run', '--token', $env:CF_TUNNEL_TOKEN) `
+                      -PassThru -RedirectStandardOutput $tunnelLogs[$i] -RedirectStandardError $tunnelErrs[$i]
+                  }
+                  Write-Host "Restarted $($tunnelProcs.Count) cloudflared connectors."
+                } else {
+                  Write-Warning 'Local control plane is not answering; not restarting connectors.'
+                }
+                $probeFailures = 0
+                Start-Sleep -Seconds 10
+              }
               Write-Host "[$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')] Catbox alive (PID $($serverProc.Id)) - HTTP $code"
               Start-Sleep -Seconds 30
             }
