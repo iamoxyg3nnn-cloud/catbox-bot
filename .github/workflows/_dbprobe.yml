@@ -19,6 +19,9 @@ jobs:
           echo "base=$SUPABASE_URL"
           curl -sS -o /tmp/rb.txt -w 'relay-status=%{http_code}\n' --max-time 30 \
             -H "apikey: bogus" \
+            -H "Authorization: Bearer bogus" \
+            -H "Content-Type: application/json" \
+            -A "node" \
             "$SUPABASE_URL/rest/v1/nodes?order=node_id.asc" || true
           head -c 200 /tmp/rb.txt; echo
       - name: listNodes via adapter
