@@ -1,0 +1,38 @@
+name: db probe
+
+on:
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: iamoxyg3nnn-cloud/catbox-bot
+          path: hub
+      - name: listNodes via adapter
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cat > probe.js <<'EOF'
+          const db = require('./hub/src/dbAdapter');
+          db.listNodes()
+            .then(rows => { console.log('ROWS:' + JSON.stringify(rows)); process.exit(0); })
+            .catch(e => { console.error('ERR:' + e.message); process.exit(1); });
+          EOF
+          node probe.js
+      - name: journalStats via adapter
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: |
+          cat > probe2.js <<'EOF'
+          const db = require('./hub/src/dbAdapter');
+          Promise.resolve(db.journalStats())
+            .then(r => { console.log('JOURNAL:' + JSON.stringify(r)); process.exit(0); })
+            .catch(e => { console.error('ERR:' + e.message); process.exit(1); });
+          EOF
+          node probe2.js
