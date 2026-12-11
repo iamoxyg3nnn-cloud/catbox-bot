@@ -288,7 +288,7 @@ app.post('/internal/journal/reconcile', (req, res) => {
 // endpoint.
 app.get('/api/metrics', asyncRoute(async (req, res) => {
   let jobs = null;
-  if (db.getDb) {
+  if (db.getDb && db.getDb()) {
     try {
       const row = db.getDb().prepare(
         `SELECT
