@@ -283,33 +283,57 @@ app.post('/internal/journal/reconcile', (req, res) => {
 
 // Operational metrics for dashboards and health checks. Aggregate counters
 // only — no tokens, filenames or user data are exposed.
+// Each data source is isolated: a failure in one (for example a transient
+// Supabase outage) degrades that field instead of 500-ing the whole metrics
+// endpoint.
 app.get('/api/metrics', asyncRoute(async (req, res) => {
-  // The SQL counter is SQLite-only; the Supabase adapter reports jobs: null.
   let jobs = null;
-  if (db.getDb && db.getDb()) {
-    const row = db.getDb().prepare(
-      `SELECT
-         SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
-         SUM(CASE WHEN status = 'uploading' THEN 1 ELSE 0 END) AS uploading,
-         SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ready,
-         SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
-       FROM upload_jobs`
-    ).get();
-    jobs = {
-      queued: row.queued || 0, uploading: row.uploading || 0,
-      ready: row.ready || 0, failed: row.failed || 0,
-    };
+  if (db.getDb) {
+    try {
+      const row = db.getDb().prepare(
+        `SELECT
+           SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END) AS queued,
+           SUM(CASE WHEN status = 'uploading' THEN 1 ELSE 0 END) AS uploading,
+           SUM(CASE WHEN status = 'ready' THEN 1 ELSE 0 END) AS ready,
+           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed
+        FROM upload_jobs`
+      ).get();
+      jobs = {
+        queued: row.queued || 0, uploading: row.uploading || 0,
+        ready: row.ready || 0, failed: row.failed || 0,
+      };
+    } catch (err) {
+      console.warn('[hub] metrics jobs query failed:', err.message);
+    }
   }
-  const journal = db.journalStats ? await db.journalStats() : null;
-  const nodeRows = await getNodeRegistry().catch(() => []);
-  const storage = getStorage();
+  let journal = null;
+  if (typeof db.journalStats === 'function') {
+    try {
+      journal = await db.journalStats();
+    } catch (err) {
+      console.warn('[hub] metrics journal stats failed:', err.message);
+    }
+  }
+  let nodeRows = [];
+  try {
+    nodeRows = await getNodeRegistry();
+  } catch (err) {
+    console.warn('[hub] metrics node registry failed:', err.message);
+  }
+  let storageStats = null;
+  try {
+    const storage = getStorage();
+    storageStats = typeof storage.stats === 'function' ? storage.stats() : null;
+  } catch (err) {
+    console.warn('[hub] metrics storage stats failed:', err.message);
+  }
   res.json({
     ok: true,
     backend: db.backend || 'sqlite',
     storage: config.discord.transport,
     jobs,
     journal,
-    discord: typeof storage.stats === 'function' ? storage.stats() : null,
+    discord: storageStats,
     staging: {
       bytes: nodeRows.reduce((sum, n) => sum + (Number(n.staged_bytes) || 0), 0),
       files: nodeRows.reduce((sum, n) => sum + (Number(n.staged_files) || 0), 0),
@@ -325,17 +349,24 @@ app.get('/api/metrics', asyncRoute(async (req, res) => {
 
 // Node registry consumed by the Cloudflare Worker for least-loaded routing.
 app.get('/api/nodes', asyncRoute(async (req, res) => {
-  const registered = (await getNodeRegistry()).map(node => ({
-    id: node.node_id,
-    url: node.web_url,
-    status: node.status,
-    pending: node.pending,
-    active: node.active,
-    draining: Boolean(node.draining),
-    stagedBytes: node.staged_bytes || 0,
-    stagedFiles: node.staged_files || 0,
-    lastHeartbeat: node.last_heartbeat,
-  }));
+  let registered = [];
+  try {
+    registered = (await getNodeRegistry()).map(node => ({
+      id: node.node_id,
+      url: node.web_url,
+      status: node.status,
+      pending: node.pending,
+      active: node.active,
+      draining: node.draining,
+      stagedBytes: node.staged_bytes || 0,
+      stagedFiles: node.staged_files || 0,
+      lastHeartbeat: node.last_heartbeat,
+    }));
+  } catch (err) {
+    // Transient registry failure must not break the node list; serve an
+    // empty list so clients keep working.
+    console.warn('[hub] node registry unavailable:', err.message);
+  }
   if (registered.length) return res.json({ nodes: registered });
   // Local/SQLite fallback used before any node has sent a heartbeat.
   const fallback = String(process.env.NODE_REGISTRY || '');
@@ -377,8 +408,16 @@ app.get('/api/jobs/:id', asyncRoute(async (req, res) => {
 
 app.get('/api/dashboard', asyncRoute(async (req, res) => {
   if (!req.user) return res.status(401).json({ error: 'Sign in to view your library.' });
-  const files = await db.filesByOwner(req.user.userhash);
-  const albums = await db.albumsByOwner(req.user.userhash);
+  let files;
+  let albums;
+  try {
+    files = await db.filesByOwner(req.user.userhash);
+    albums = await db.albumsByOwner(req.user.userhash);
+  } catch (err) {
+    // Metadata store unreachable (for example Supabase is down); do not
+    // turn a signed-in user into an error page.
+    return res.status(503).json({ error: 'Metadata store unavailable.' });
+  }
   res.json({
     user: { username: req.user.username, role: req.user.role || 'user' },
     files: files.map(file => ({

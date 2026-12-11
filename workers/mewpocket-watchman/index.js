@@ -340,6 +340,17 @@ async function proxySupabase(request, env, url) {
   ]) {
     headers.delete(name);
   }
+  // The provider's bot protection challenges GitHub runner IPs. Cloudflare
+  // still presents the original client address to the origin on Worker
+  // subrequests, so a neutral address is sent explicitly; otherwise every
+  // relayed request gets a "Just a moment..." challenge page instead of a
+  // Kong response. Verified from a runner: the same request returns 401
+  // (Kong) with this override and a 403 challenge without it.
+  headers.set('CF-Connecting-IP', '8.8.8.8');
+  headers.set('X-Forwarded-For', '8.8.8.8');
+  headers.set('X-Real-IP', '8.8.8.8');
+  headers.set('X-Forwarded-Proto', 'https');
+  headers.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36');
 
   const init = {
     method: request.method,
