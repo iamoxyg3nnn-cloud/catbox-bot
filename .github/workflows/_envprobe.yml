@@ -25,7 +25,7 @@ jobs:
 
       - name: Probe worker hosts from this runner IP
         run: |
-          for u in "https://mewpocket-watchman.mewpocketbackend.workers.dev/__watchman/health" "https://sbproxyprobe.mewpocketbackend.workers.dev/probe"; do
+          for u in "https://mewpocket-watchman.mewpocketbackend.workers.dev/__watchman/health" "https://sbproxyprobe.mewpocketbackend.workers.dev/probe" "https://sbproxyprobe2.mewpocketbackend.workers.dev/a" "https://sbproxyprobe2.mewpocketbackend.workers.dev/b" "https://sbproxyprobe2.mewpocketbackend.workers.dev/c"; do
             echo "--- $u"
             curl -sS -D /tmp/h -o /tmp/b -w 'status=%{http_code}\n' --max-time 25 "$u" || true
             grep -i -E '^(cf-mitigated|server):' /tmp/h || true
