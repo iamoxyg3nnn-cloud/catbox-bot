@@ -33,6 +33,14 @@ jobs:
             -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
             "$SUPABASE_URL/rest/v1/discord_bots?select=bot_id&limit=1" || true
           head -c 400 /tmp/rb; echo
+          for q in "nodes?order=node_id.asc" "upload_journal?resolved=eq.false&select=created_at" "upload_jobs?select=status&limit=1"; do
+            echo "--- $q"
+            curl -sS -o /tmp/qb -w 'status=%{http_code}\n' --max-time 30 \
+              -H "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              -H "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              "$SUPABASE_URL/rest/v1/$q" || true
+            head -c 300 /tmp/qb; echo
+          done
 
       - name: Probe worker hosts from this runner IP
         run: |
