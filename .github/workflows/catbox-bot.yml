@@ -254,19 +254,37 @@ jobs:
             try {
               $response = Invoke-WebRequest -Uri "$env:SUPABASE_URL/rest/v1/" -Headers @{ apikey = $env:SUPABASE_SERVICE_ROLE_KEY } -UseBasicParsing -TimeoutSec 15 -SkipHttpErrorCheck
               $code = [int]$response.StatusCode
-              # Cloudflare 530 means a dead tunnel. Only real HTTP answers count.
-              if ($code -ge 200 -and $code -lt 500) {
+              # Cloudflare 530 means a dead tunnel and a 403 is a managed
+              # challenge, not a healthy origin. Only accept a real answer.
+              if (($code -ge 200 -and $code -lt 400) -or $code -eq 401) {
                 $ready = $true
                 Write-Host "Supabase ready after $i checks (HTTP $code)."
                 break
               }
-            } catch { } # Cloudflare 530 or a timeout - keep waiting.
+            } catch { } # Cloudflare 530/403 or a timeout - keep waiting.
             Start-Sleep -Seconds 10
           }
           if (-not $ready) { Write-Error '::error::Supabase never became ready'; exit 1 }
 
-          Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/migrate" -Headers $headers -ContentType 'application/json' -Body $payload | Out-Null
-          Write-Host 'Metadata schema applied (idempotent).'
+          # The Supabase workflow applies infra/supabase/schema.sql directly on
+          # its runner before starting the tunnel. Keep this remote call as a
+          # best-effort fallback: Cloudflare managed challenges datacenter IPs,
+          # so a 403 here must not take the whole hub down.
+          $applied = $false
+          for ($attempt = 1; $attempt -le 6; $attempt++) {
+            try {
+              Invoke-RestMethod -Method Post -Uri "$env:SUPABASE_URL/functions/v1/migrate" -Headers $headers -ContentType 'application/json' -Body $payload -TimeoutSec 30 | Out-Null
+              Write-Host 'Metadata schema applied (idempotent).'
+              $applied = $true
+              break
+            } catch {
+              Write-Warning "Schema apply attempt $attempt failed: $($_.Exception.Message)"
+              Start-Sleep -Seconds 15
+            }
+          }
+          if (-not $applied) {
+            Write-Warning 'Remote schema apply unavailable; relying on the Supabase workflow boot-time schema step.'
+          }
 
       - name: Seed Discord bot registry
         shell: pwsh
