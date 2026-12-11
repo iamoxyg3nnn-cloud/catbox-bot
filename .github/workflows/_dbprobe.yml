@@ -17,12 +17,7 @@ jobs:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
         run: |
           echo "base=$SUPABASE_URL"
-          curl -sS -o /tmp/rb.txt -w 'relay-status=%{http_code}\n' --max-time 30 \
-            -H "apikey: bogus" \
-            -H "Authorization: Bearer bogus" \
-            -H "Content-Type: application/json" \
-            -A "node" \
-            "$SUPABASE_URL/rest/v1/nodes?order=node_id.asc" || true
+          node -e "fetch(process.env.SUPABASE_URL + '/rest/v1/nodes?order=node_id.asc', { headers: { apikey: 'bogus' } }).then(async r => { console.log('node-fetch-status=' + r.status); console.log((await r.text()).slice(0, 120)); })" || true
           head -c 200 /tmp/rb.txt; echo
       - name: listNodes via adapter
         env:
