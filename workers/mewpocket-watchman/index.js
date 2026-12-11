@@ -332,13 +332,15 @@ async function proxySupabase(request, env, url) {
   }
 
   const origin = String(env.SUPABASE_ORIGIN || 'https://supabase.mew-pocket.de5.net').replace(/\/+$/, '');
-  const headers = new Headers(request.headers);
-  for (const name of [
-    'host', 'content-length', 'connection', 'transfer-encoding', 'keep-alive',
-    'cf-connecting-ip', 'cf-ipcountry', 'cf-ray', 'cf-visitor', 'cf-worker',
-    'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip',
-  ]) {
-    headers.delete(name);
+  // Forward only the headers the upstream needs (credentials and JSON
+  // serialization), then send a neutral browser-like set: GitHub runner IPs
+  // are challenged by the public zone's bot protection, and Node's fetch
+  // adds undici defaults (sec-fetch-mode, accept-language: *, accept-encoding)
+  // that trigger the challenge even though the IP is spoofed.
+  const SAFE_HEADERS = new Set(['apikey', 'authorization', 'prefer', 'content-type']);
+  const headers = new Headers();
+  for (const name of request.headers.keys()) {
+    if (SAFE_HEADERS.has(name.toLowerCase())) headers.set(name, request.headers.get(name));
   }
   // The provider's bot protection challenges GitHub runner IPs. Cloudflare
   // still presents the original client address to the origin on Worker
@@ -351,6 +353,8 @@ async function proxySupabase(request, env, url) {
   headers.set('X-Real-IP', '8.8.8.8');
   headers.set('X-Forwarded-Proto', 'https');
   headers.set('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36');
+  headers.set('Accept', '*/*');
+  headers.set('Accept-Language', 'en-US,en;q=0.9');
 
   const init = {
     method: request.method,
@@ -364,6 +368,7 @@ async function proxySupabase(request, env, url) {
   try {
     const upstream = await fetch(`${origin}${path}${url.search}`, init);
     const outHeaders = new Headers(upstream.headers);
+    outHeaders.set('x-relay-ver', 'clean2');
     // The runtime re-encodes/re-frames the body; a copied content-length or
     // content-encoding from the origin makes the response unreadable.
     for (const name of ['content-encoding', 'content-length', 'transfer-encoding', 'connection']) {

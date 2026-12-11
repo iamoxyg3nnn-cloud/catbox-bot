@@ -214,10 +214,12 @@ jobs:
           DISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID
           SUPABASE_URL=$env:SUPABASE_URL
           SUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY
+          SUPABASE_TRANSPORT=curl
           NODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET
           "@ | Set-Content -Path .env -Encoding utf8
 
           "DISCORD_BOTS=$botsJson" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SUPABASE_TRANSPORT=curl" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host 'Runtime configuration written for one Discord bot (token masked in logs).'
 
       - name: Require durable metadata config

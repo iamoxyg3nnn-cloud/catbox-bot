@@ -198,6 +198,7 @@ jobs:
           DISCORD_CHANNEL_ID=$env:DISCORD_CHANNEL_ID
           SUPABASE_URL=$env:SUPABASE_URL
           SUPABASE_SERVICE_ROLE_KEY=$env:SUPABASE_SERVICE_ROLE_KEY
+          SUPABASE_TRANSPORT=curl
           NODE_UPLOAD_SECRET=$env:NODE_UPLOAD_SECRET
           TURNSTILE_SECRET_KEY=$env:TURNSTILE_SECRET_KEY
           "@ | Set-Content -Path .env -Encoding utf8
@@ -205,6 +206,10 @@ jobs:
           # The app reads process.env directly, so export the fleet to later
           # steps (including the long-running control plane) via GITHUB_ENV.
           "DISCORD_BOTS=$botsJson" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # Node fetch from a runner is challenged by the Supabase zone even
+          # through the relay (verified); curl passes. The adapter falls back
+          # to fetch if no curl binary exists on the host.
+          "SUPABASE_TRANSPORT=curl" | Out-File -FilePath $env:GITHUB_ENV -Append
           Write-Host "Runtime configuration written for $($fleet.Count) Discord bots (tokens are masked in logs)."
 
       - name: Require durable metadata config

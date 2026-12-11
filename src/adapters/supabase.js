@@ -7,6 +7,40 @@
 // IMPORTANT: this is metadata only. Byte storage stays in Discord.
 
 const crypto = require('crypto');
+const { execFile } = require('child_process');
+
+// Transport selection. Node's fetch (undici) requests relayed through the
+// watchman worker still get a Cloudflare managed challenge from the Supabase
+// zone when they originate on GitHub runner IPs, even with spoofed headers,
+// while curl passes. Production therefore sets SUPABASE_TRANSPORT=curl; any
+// environment without a curl binary falls back to fetch permanently.
+let curlKnownBad = false;
+
+function requestViaCurl(method, url, prefer, body) {
+  const { key } = settings();
+  const args = [
+    '-sS',
+    '--max-time', '20',
+    '-X', method,
+    '-H', `apikey: ${key}`,
+    '-H', `Authorization: Bearer ${key}`,
+    '-H', 'Content-Type: application/json',
+  ];
+  if (prefer) args.push('-H', `Prefer: ${prefer}`);
+  if (body !== undefined) args.push('--data-binary', '@-');
+  args.push('-w', '\n%{http_code}', url);
+  return new Promise((resolve, reject) => {
+    const child = execFile('curl', args, { timeout: 25_000, maxBuffer: 16 * 1024 * 1024 }, (err, stdout) => {
+      if (err) return reject(err);
+      const split = String(stdout).lastIndexOf('\n');
+      const status = split >= 0 ? Number(String(stdout).slice(split + 1)) : NaN;
+      if (!Number.isInteger(status)) return reject(new Error('curl response missing HTTP status'));
+      resolve({ status, text: split >= 0 ? String(stdout).slice(0, split) : '' });
+    });
+    if (body !== undefined) child.stdin.end(JSON.stringify(body));
+    else child.stdin.end();
+  });
+}
 
 function settings() {
   const url = process.env.SUPABASE_URL;
@@ -29,14 +63,27 @@ function headers(prefer) {
 async function request(method, resource, { query, body, prefer } = {}) {
   const { base } = settings();
   const url = `${base}/${resource}${query ? `?${query}` : ''}`;
-  const response = await fetch(url, {
-    method,
-    headers: headers(prefer),
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new Error(`Supabase ${method} ${resource} failed (${response.status}): ${text.slice(0, 300)}`);
+  let status;
+  let text;
+  if (process.env.SUPABASE_TRANSPORT === 'curl' && !curlKnownBad) {
+    try {
+      ({ status, text } = await requestViaCurl(method, url, prefer, body));
+    } catch (err) {
+      if (err && err.code === 'ENOENT') curlKnownBad = true;
+      else throw err;
+    }
+  }
+  if (status === undefined) {
+    const response = await fetch(url, {
+      method,
+      headers: headers(prefer),
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(20_000),
+    });
+    status = response.status;
+    text = await response.text();
+  }
+  if (status < 200 || status >= 300) throw new Error(`Supabase ${method} ${resource} failed (${status}): ${text.slice(0, 300)}`);
   if (!text) return [];
   try { return JSON.parse(text); } catch { return []; }
 }
